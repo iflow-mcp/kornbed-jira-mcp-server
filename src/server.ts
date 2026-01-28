@@ -17,16 +17,26 @@ try {
   console.error("Error loading .env file:", e);
 }
 
-// Initialize Jira client
-const jira = new Version3Client({
-  host: process.env.JIRA_HOST!,
-  authentication: {
-    basic: {
-      email: process.env.JIRA_EMAIL!,
-      apiToken: process.env.JIRA_API_TOKEN!,
-    },
-  },
-});
+// Lazy initialization of Jira client
+let jira: Version3Client | null = null;
+
+function getJiraClient(): Version3Client {
+  if (!jira) {
+    if (!process.env.JIRA_HOST || !process.env.JIRA_EMAIL || !process.env.JIRA_API_TOKEN) {
+      throw new Error("Jira configuration is missing");
+    }
+    jira = new Version3Client({
+      host: process.env.JIRA_HOST!,
+      authentication: {
+        basic: {
+          email: process.env.JIRA_EMAIL!,
+          apiToken: process.env.JIRA_API_TOKEN!,
+        },
+      },
+    });
+  }
+  return jira;
+}
 
 // Type definitions
 interface JiraTicket {
@@ -105,7 +115,7 @@ function validateAndFormatProjectKeys(projectKeys: string): string[] {
 // Helper function to escape special characters in JQL text search
 function escapeJQLText(text: string): string {
   // Escape special characters: + - & | ! ( ) { } [ ] ^ ~ * ? \ /
-  return text.replace(/[+\-&|!(){}[\]^~*?\\\/]/g, '\\$&');
+  return text.replace(/[\+\-&|!(){}[\]^~*?\\\/]/g, '\\$&');
 }
 
 // Create server instance
@@ -130,8 +140,9 @@ server.tool(
     }
 
     try {
+      const client = getJiraClient();
       const query = jql || 'assignee = currentUser() ORDER BY updated DESC';
-      const tickets = await jira.issueSearch.searchForIssuesUsingJql({ jql: query });
+      const tickets = await client.issueSearch.searchForIssuesUsingJql({ jql: query });
       
       if (!tickets.issues || tickets.issues.length === 0) {
         return {
@@ -171,7 +182,8 @@ server.tool(
     }
 
     try {
-      const ticket = await jira.issues.getIssue({
+      const client = getJiraClient();
+      const ticket = await client.issues.getIssue({
         issueIdOrKey: ticketId,
         fields: ['summary', 'status', 'issuetype', 'description', 'parent', 'issuelinks'],
       });
@@ -235,7 +247,8 @@ server.tool(
     }
 
     try {
-      const commentsResult = await jira.issueComments.getComments({ issueIdOrKey: ticketId });
+      const client = getJiraClient();
+      const commentsResult = await client.issueComments.getComments({ issueIdOrKey: ticketId });
       
       if (!commentsResult.comments || commentsResult.comments.length === 0) {
         return {
@@ -283,6 +296,7 @@ server.tool(
     }
 
     try {
+      const client = getJiraClient();
       const fields: any = {
         project: { key: ticket.projectKey },
         summary: ticket.summary,
@@ -295,7 +309,7 @@ server.tool(
         fields.parent = { key: ticket.parent };
       }
 
-      const newTicket = await jira.issues.createIssue({
+      const newTicket = await client.issues.createIssue({
         fields: fields,
       });
 
@@ -326,7 +340,8 @@ server.tool(
     }
 
     try {
-      await jira.issueComments.addComment({
+      const client = getJiraClient();
+      await client.issueComments.addComment({
         issueIdOrKey: ticketId,
         comment: comment.body,
       });
@@ -358,7 +373,8 @@ server.tool(
     }
 
     try {
-      await jira.issues.doTransition({
+      const client = getJiraClient();
+      await client.issues.doTransition({
         issueIdOrKey: ticketId,
         transition: { id: status.transitionId },
       });
@@ -391,6 +407,7 @@ server.tool(
     }
 
     try {
+      const client = getJiraClient();
       // Validate and format project keys
       const projects = validateAndFormatProjectKeys(projectKeys);
       if (projects.length === 0) {
@@ -406,7 +423,7 @@ server.tool(
       const jql = `text ~ "${escapedText}" AND project IN (${projects.join(',')}) ORDER BY updated DESC`;
 
       // Execute the search with description field included
-      const searchResults = await jira.issueSearch.searchForIssuesUsingJql({
+      const searchResults = await client.issueSearch.searchForIssuesUsingJql({
         jql,
         maxResults,
         fields: ['summary', 'status', 'updated', 'project', 'description'],
@@ -430,11 +447,7 @@ server.tool(
           extractTextFromADF(issue.fields.description) : 
           'No description';
         
-        return `[${project}] ${issue.key}: ${summary}
-Status: ${status} (Updated: ${updated})
-Description:
-${description.trim()}
-----------------------------------------\n`;
+        return `[${project}] ${issue.key}: ${summary}\nStatus: ${status} (Updated: ${updated})\nDescription:\n${description.trim()}\n----------------------------------------\n`;
       }).join('\n');
 
       const totalResults = searchResults.total || 0;
@@ -491,4 +504,4 @@ process.on('uncaughtException', (error) => {
 main().catch((error) => {
   console.error("Fatal error in main():", error);
   process.exit(1);
-}); 
+});
